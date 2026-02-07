@@ -1,93 +1,120 @@
 import cv2
 import mediapipe as mp
 
-# --- SETUP ---
+# --- INITIALIZATION ---
 mp_hands = mp.solutions.hands
-# We only want to detect 1 hand for drone control to avoid confusion
 hands = mp_hands.Hands(max_num_hands=1, min_detection_confidence=0.7)
 mp_draw = mp.solutions.drawing_utils
 
-# 0 = Simulator Mode (Prints to screen)
-# 1 = Real Drone Mode (We will add this later)
-MODE = 0 
-
 # Camera Setup
 cap = cv2.VideoCapture(0)
-cap.set(3, 640) # Width
-cap.set(4, 480) # Height
+wCam, hCam = 640, 480
+cap.set(3, wCam)
+cap.set(4, hCam)
 
-print("Drone Control System Starting...")
-print("SHOW PALM to STOP. SHOW FIST to FLY.")
+print("Drone Control System Started...")
+print("Press 'q' to exit.")
+
+def get_fingers(lm_list):
+    """
+    Returns a list of 5 numbers (0 or 1) representing [Thumb, Index, Middle, Ring, Pinky]
+    """
+    fingers = []
+    
+    # 1. Thumb (Right Hand)
+    # Check if tip (4) is to the LEFT of the knuckle (3)
+    if lm_list[4][0] < lm_list[3][0]: 
+        fingers.append(1)
+    else:
+        fingers.append(0)
+
+    # 2. Other 4 Fingers
+    # Check if tip is ABOVE the pip joint (y coordinate is smaller)
+    tip_ids = [8, 12, 16, 20]
+    for id in tip_ids:
+        if lm_list[id][1] < lm_list[id - 2][1]:
+            fingers.append(1)
+        else:
+            fingers.append(0)
+            
+    return fingers
 
 while True:
     success, img = cap.read()
-    if not success:
-        break
+    if not success: break
 
-    # Flip image so it acts like a mirror
+    # Flip image for mirror view
     img = cv2.flip(img, 1)
-    
-    # MediaPipe needs RGB, OpenCV uses BGR
     img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     results = hands.process(img_rgb)
-
-    status = "SEARCHING..."
-    color = (255, 0, 0) # Blue
+    
+    command = "HOVERING"
+    color = (255, 0, 0) # Blue (Default)
 
     if results.multi_hand_landmarks:
-        for hand_landmarks in results.multi_hand_landmarks:
-            # Draw the skeleton on the hand
-            mp_draw.draw_landmarks(img, hand_landmarks, mp_hands.HAND_CONNECTIONS)
-
-            # --- COUNT FINGERS LOGIC ---
-            # We need to check if fingers are up or down.
-            # Points: 4(Thumb), 8(Index), 12(Middle), 16(Ring), 20(Pinky)
+        for hand_lms in results.multi_hand_landmarks:
+            mp_draw.draw_landmarks(img, hand_lms, mp_hands.HAND_CONNECTIONS)
             
+            # Get Landmarks
             lm_list = []
             h, w, c = img.shape
-            for id, lm in enumerate(hand_landmarks.landmark):
+            for id, lm in enumerate(hand_lms.landmark):
                 cx, cy = int(lm.x * w), int(lm.y * h)
-                lm_list.append((cx, cy))
+                lm_list.append([cx, cy])
 
             if len(lm_list) != 0:
-                fingers = []
+                fingers = get_fingers(lm_list)
+                # fingers = [Thumb, Index, Middle, Ring, Pinky]
 
-                # Thumb Logic (Right hand logic - check x coordinate)
-                if lm_list[4][0] > lm_list[3][0]:
-                    fingers.append(1)
-                else:
-                    fingers.append(0)
+                # --- GESTURE LOGIC START ---
 
-                # 4 Fingers Logic (Check y coordinate - tip above knuckle)
-                # Tips are IDs [8, 12, 16, 20]
-                for id in [8, 12, 16, 20]:
-                    if lm_list[id][1] < lm_list[id - 2][1]:
-                        fingers.append(1) # Finger is OPEN
-                    else:
-                        fingers.append(0) # Finger is CLOSED
+                # 1. STOP: All 5 fingers Open
+                if fingers[1:] == [1, 1, 1, 1]: 
+                    command = "STOP / LAND"
+                    color = (0, 0, 255) # Red
 
-                total_fingers = fingers.count(1)
+                # 2. UP: Only Index Finger Open
+                elif fingers[1:] == [1, 0, 0, 0]:
+                    command = "GO UP"
+                    color = (0, 255, 0) # Green
 
-                # --- DRONE COMMANDS ---
-                if total_fingers == 5:
-                    status = "!!! STOP / LAND !!!"
-                    color = (0, 0, 255) # Red for danger
-                    # later we will add: drone.land()
-                elif total_fingers == 0:
-                    status = "FLYING / HOVER"
-                    color = (0, 255, 0) # Green for good
-                    # later we will add: drone.takeoff()
-                else:
-                    status = f"Gesturing... ({total_fingers})"
-                    color = (0, 255, 255) # Yellow
+                # 3. RIGHT: Pinky Finger pointing Right
+                # (Pinky Open, others closed)
+                elif fingers[1:] == [0, 0, 0, 1]:
+                    command = "GO RIGHT"
+                    color = (0, 255, 0)
 
-    # Display the Status on screen
-    cv2.rectangle(img, (0,0), (640, 60), color, cv2.FILLED)
-    cv2.putText(img, status, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 3)
+                # 4. LEFT: Thumb pointing Left
+                # (Thumb Open, others closed)
+                elif fingers == [1, 0, 0, 0, 0]:
+                    command = "GO LEFT"
+                    color = (0, 255, 0)
 
-    cv2.imshow("Drone Gesture Control", img)
+                # 5. DOWN: Fist (All Closed)
+                elif fingers[1:] == [0, 0, 0, 0]:
+                    command = "GO DOWN"
+                    color = (255, 255, 0) # Cyan
 
-    # Press 'q' to quit
+                # 6. FORWARD: Index + Middle (Peace Sign)
+                elif fingers[1:] == [1, 1, 0, 0]:
+                    command = "MOVE FORWARD"
+                    color = (0, 255, 0)
+
+                # 7. BACKWARD: 3 Fingers (Index + Middle + Ring) [UPDATED]
+                elif fingers[1:] == [1, 1, 1, 0]:
+                    command = "MOVE BACKWARD"
+                    color = (0, 255, 0)
+                
+                # 8. FLIP: Rock Sign (Index + Pinky)
+                elif fingers[1:] == [1, 0, 0, 1]:
+                    command = "FLIP"
+                    color = (255, 0, 255) # Purple
+
+    # Draw UI
+    cv2.rectangle(img, (0, 0), (640, 80), (0, 0, 0), cv2.FILLED)
+    cv2.putText(img, f"CMD: {command}", (20, 50), cv2.FONT_HERSHEY_PLAIN, 3, color, 3)
+
+    cv2.imshow("Drone Control", img)
     if cv2.waitKey(1) & 0xFF == ord('q'):
         break
 
